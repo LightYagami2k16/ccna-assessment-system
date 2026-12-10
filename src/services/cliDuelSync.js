@@ -26,12 +26,12 @@ export function createDuelRefreshCoordinator(load, apply, reject) {
     const startedEpoch=epoch
     current = (async () => {
       try { const data = await load(accessDenied?null:latest); if (!stopped&&startedEpoch===epoch&&applySnapshot(data)) accessDenied=false; return !stopped }
-      catch (error) { if (!stopped) {if(duelAccessDenied(error)){accessDenied=true;epoch++}reject(error)} return false }
+      catch (error) { if (!stopped&&(startedEpoch===epoch||duelAccessDenied(error))) {if(duelAccessDenied(error)){accessDenied=true;epoch++}reject(error)} return false }
       finally { current = null; if (trailing && !stopped) { trailing = false; queueMicrotask(refresh) } }
     })()
     return current
   }
-  return { refresh, getSnapshot:()=>stopped||accessDenied?null:latest, adopt: value=>{if(stopped||accessDenied)return false;epoch++;return applySnapshot(value)}, stop: () => { stopped = true; trailing = false } }
+  return { refresh, invalidate:error=>{if(stopped)return;if(duelAccessDenied(error)){accessDenied=true;epoch++}reject(error)}, getSnapshot:()=>stopped||accessDenied?null:latest, adopt: value=>{if(stopped||accessDenied)return false;epoch++;return applySnapshot(value)}, stop: () => { stopped = true; trailing = false } }
 }
 export function duelAccessDenied(error) {
   return ['P0001', '42501', 'PGRST301', 'PGRST302', 'PGRST202', '42883', '42P01'].includes(error?.code) || [401,403].includes(error?.status)

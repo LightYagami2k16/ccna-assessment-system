@@ -9,17 +9,21 @@ import {defaultDuelDamage} from '../../supabase/functions/_shared/cliDuelProtoco
 import {prepareFullDuelDefinition} from '../../supabase/functions/_shared/cliDuelFullProtocol.js'
 import CliPracticalConfigurationFields from './CliPracticalConfigurationFields'
 import CliDuelLobby from './CliDuelLobby'
+import CliDuelResults from './CliDuelResults'
+import CliDuelPlayerSelect from './CliDuelPlayerSelect'
 import './CliDuel.css'
 
 function emptyConfiguration(){const lab=blankLab();return {...lab,criteria:lab.criteria.map(item=>({...item,duelDamage:100}))}}
 function asConfiguration(lab){return {title:lab.title,description:lab.description||'',instructions:lab.instructions,devices:lab.devices,topology:lab.topology,durationMinutes:Number(lab.durationMinutes),criteria:lab.criteria.map(item=>({type:item.type,target:item.target||'',expected:item.expected||'',points:Number(item.points),deviceId:item.deviceId,label:item.label||''}))}}
 
 export default function CliCompetitions({onPlay}){
+ const [showResults,setShowResults]=useState(false)
  const loader=useCallback(()=>getDuelWorkspace(),[])
  const [selected,setSelected]=useState(null),[creating,setCreating]=useState(false),[rematchId,setRematchId]=useState(null)
- const {data,error,loading,refresh}=useCliDuel(loader,undefined,10000,{enabled:!selected})
+ const {data,error,loading,refresh}=useCliDuel(loader,undefined,10000,{enabled:!selected&&!showResults})
  const [sourceId,setSourceId]=useState(''),[lab,setLabState]=useState(emptyConfiguration),[startingHp,setStartingHp]=useState(100)
  const [players,setPlayers]=useState(['','']),[allowReview,setAllowReview]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('')
+ const [playerSearch,setPlayerSearch]=useState(['',''])
  const [sourceLoading,setSourceLoading]=useState(false)
  const sourceRequest=useRef(0)
  const setLab=useCallback(updater=>setLabState(current=>{const next=typeof updater==='function'?updater(current):updater;return {...next,criteria:next.criteria.map(item=>({...item,duelDamage:item.duelDamage??10}))}}),[])
@@ -38,7 +42,7 @@ export default function CliCompetitions({onPlay}){
   }catch(failure){if(generation===sourceRequest.current)setMessage(duelError(failure))}finally{if(generation===sourceRequest.current)setSourceLoading(false)}
  }
  async function enterParticipant(id,spectator=false){setBusy(true);setMessage('');try{if(!spectator)await enterDuelArena(id,getAssessmentClientId());onPlay?.(id)}catch(failure){setMessage(duelError(failure))}finally{setBusy(false)}}
- function begin(){sourceRequest.current++;setCreating(true);setSourceId('');setRematchId(null);setLabState(emptyConfiguration());setStartingHp(100);setPlayers(['','']);setMessage('')}
+ function begin(){sourceRequest.current++;setCreating(true);setSourceId('');setRematchId(null);setLabState(emptyConfiguration());setStartingHp(100);setPlayers(['','']);setPlayerSearch(['','']);setMessage('')}
  const combat={startingHp:Number(startingHp),damage:lab.criteria.map(item=>Number(item.duelDamage))}
  let validation=''
  try{prepareFullDuelDefinition(asConfiguration(lab),combat)}catch(failure){validation=failure.message}
@@ -51,8 +55,9 @@ export default function CliCompetitions({onPlay}){
    setSelected(response.competitionId);setCreating(false);await refresh()
   }catch(failure){setMessage(duelError(failure))}finally{setBusy(false)}
  }
- if(selected)return <div className="cli-duel"><CliDuelLobby onBack={()=>{setSelected(null);void refresh()}} key={selected} id={selected} onPlay={onPlay} onRematch={id=>{setSelected(null);setCreating(true);setPlayers(['','']);void importSource(null,id)}}/></div>
- return <section className="panel cli-duel"><header className="duel-heading"><div><span className="eyebrow">CONFIGURATION CHALLENGE</span><h2>CLI Duels</h2><p>Reduce your opponent to zero HP to win. Timed-out matches use score, then finish time.</p></div>{data?.canHost&&<button className="primary" onClick={begin}>Create duel</button>}</header>
+ if(showResults&&data?.canHost)return <section className="panel cli-duel"><CliDuelResults onBack={()=>setShowResults(false)}/></section>
+ if(selected)return <div className="cli-duel"><CliDuelLobby onBack={()=>{setSelected(null);void refresh()}} key={selected} id={selected} onPlay={onPlay} onRematch={id=>{setSelected(null);setCreating(true);setPlayers(['','']);setPlayerSearch(['','']);void importSource(null,id)}}/></div>
+ return <section className="panel cli-duel"><header className="duel-heading"><div><span className="eyebrow">CONFIGURATION CHALLENGE</span><h2>CLI Duels</h2><p>Reduce your opponent to zero HP to win. Timed-out matches use score, then finish time.</p></div>{data?.canHost&&<div className="duel-actions"><button className="secondary" onClick={()=>setShowResults(true)}>Results & export</button><button className="primary" onClick={begin}>Create duel</button></div>}</header>
  <p>Duels have their own history and do not affect academic grades or practical attempt limits.</p>
  {loading&&<p role="status">Loading duels…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="alert">{message}</p>}
  {creating&&data?.canHost&&<form className="duel-create cli-lab-editor" onSubmit={create}>
@@ -61,7 +66,7 @@ export default function CliCompetitions({onPlay}){
  {sourceLoading?<p role="status">Loading source configuration…</p>:<CliPracticalConfigurationFields lab={lab} setLab={setLab} editor={editor} duel renderCriterionExtra={(criterion,index)=><label>Damage<input aria-label={`Damage for criterion ${index+1}`} type="number" min="0" max="10000" step="0.01" value={criterion.duelDamage??10} onChange={event=>editor.updateCriterion(index,'duelDamage',event.target.value)}/></label>}/>}
  <fieldset className="form-fieldset"><legend>Duel settings</legend><div className="duel-actions"><label>Starting HP<input required type="number" min="1" max="10000" step="1" value={startingHp} onChange={event=>setStartingHp(event.target.value)}/></label><button type="button" className="secondary" onClick={()=>{try{const damage=defaultDuelDamage(lab.criteria,Number(startingHp));setLab(current=>({...current,criteria:current.criteria.map((item,index)=>({...item,duelDamage:damage[index]}))}))}catch(failure){setMessage(failure.message)}}}>Distribute damage by points</button></div>
  <p>Each criterion deals damage once. Total damage: {combat.damage.reduce((sum,n)=>sum+(Number.isFinite(n)?n:0),0)} / {startingHp} HP required for knockout.</p>
- <div className="duel-grid">{players.map((value,slot)=><label key={slot}>Player {slot+1}<select aria-label={`Player ${slot+1}`} required value={value} onChange={event=>setPlayers(current=>current.map((old,index)=>index===slot?event.target.value:old))}><option value="">Select a student</option>{candidates.map(item=><option key={duelCandidateKey(item)} value={duelCandidateKey(item)} disabled={candidates.find(other=>duelCandidateKey(other)===players[1-slot])?.studentId===item.studentId}>{item.displayName||item.email}{item.className?` · ${item.className}`:''}</option>)}</select></label>)}</div></fieldset>
+ <div className="duel-grid">{players.map((value,slot)=><CliDuelPlayerSelect key={slot} slot={slot} candidates={candidates} value={value} search={playerSearch[slot]} opponentId={candidates.find(item=>duelCandidateKey(item)===players[1-slot])?.studentId} onSearch={query=>setPlayerSearch(current=>current.map((old,index)=>index===slot?query:old))} onChange={selection=>setPlayers(current=>current.map((old,index)=>index===slot?selection:old))}/>)}</div></fieldset>
  <label className="duel-review-setting"><input type="checkbox" checked={allowReview} onChange={event=>setAllowReview(event.target.checked)}/>Release own-attempt review automatically after the entire match ends</label>
  {validation&&<p className="form-message" role="status">{validation}</p>}
  <div className="duel-actions"><button className="primary" disabled={busy||sourceLoading||Boolean(validation)}>Create match</button><button type="button" className="secondary" onClick={()=>{sourceRequest.current++;setCreating(false)}}>Cancel</button></div></form>}

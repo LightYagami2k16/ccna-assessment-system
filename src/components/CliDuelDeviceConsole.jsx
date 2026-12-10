@@ -3,7 +3,7 @@ import {getDuelPorts} from '../services/cliDuelPorts'
 import {getDuelPromptPreview} from '../services/cliDuelPromptPreview'
 
 const EMPTY_OPERATIONS=[]
-function CliDuelDeviceConsole({data,enabled,canSubmit=enabled,onOperation,readOnly=false,compact=false,pendingOperations=EMPTY_OPERATIONS}){
+function CliDuelDeviceConsole({data,enabled,canSubmit=enabled,onOperation,readOnly=false,compact=false,pendingOperations=EMPTY_OPERATIONS,uncertain=false}){
  const radioGroup=useId()
  const inputRef=useRef(null),screenRef=useRef(null),followOutput=useRef(true)
  const devices=data.task?.devices||[]
@@ -11,7 +11,8 @@ function CliDuelDeviceConsole({data,enabled,canSubmit=enabled,onOperation,readOn
  const [settings,setSettings]=useState({ipAddress:'',subnetMask:'',defaultGateway:'',preferredDns:'',alternateDns:''})
  const device=devices.find(item=>item.id===selection)||devices.find(item=>item.id===data.ownState.activeDeviceId)||devices[0]
  const deviceId=device?.id,state=data.ownState.deviceStates?.[deviceId]
- const preview=useMemo(()=>getDuelPromptPreview({task:data.task,state:data.ownState,entries:pendingOperations,deviceId,revision:data.revision,enabled:canSubmit&&!readOnly}),[data.task,data.ownState,data.revision,pendingOperations,deviceId,canSubmit,readOnly])
+ const preview=useMemo(()=>getDuelPromptPreview({task:data.task,state:data.ownState,entries:pendingOperations,deviceId,revision:data.revision,enabled:enabled&&!uncertain&&!readOnly}),[data.task,data.ownState,data.revision,pendingOperations,deviceId,enabled,uncertain,readOnly])
+ const pendingLines=uncertain?pendingOperations.filter(entry=>entry.deviceId===deviceId&&(!entry.payload||entry.payload.sequence>data.revision)).map(entry=>({command:entry.operation?.command||'IPv4 configuration',prompt:null})):preview.lines
  const ports=getDuelPorts(data.task,deviceId,state)
  const adapter=state?.interfaces?.Ethernet0
  const ip=adapter?.ipAddress||'',mask=adapter?.subnetMask||'',gateway=state?.defaultGateway||'',dns1=state?.dnsServers?.[0]||'',dns2=state?.dnsServers?.[1]||''
@@ -44,10 +45,10 @@ function CliDuelDeviceConsole({data,enabled,canSubmit=enabled,onOperation,readOn
    </fieldset><button className="primary" disabled={!configurationEnabled}>Apply IP configuration</button>
   </form>:<div ref={screenRef} className="cisco-terminal__screen" onScroll={event=>{const pane=event.currentTarget;followOutput.current=pane.scrollHeight-pane.clientHeight-pane.scrollTop<24}} onMouseDown={event=>{if(!enabled||readOnly||event.target.closest('button,input,a'))return;const pane=event.currentTarget,box=pane.getBoundingClientRect();if(event.clientX>=box.left+pane.clientLeft+pane.clientWidth||event.clientY>=box.top+pane.clientTop+pane.clientHeight)return;inputRef.current?.focus({preventScroll:true})}}>
    <pre role="log" aria-label="Your CLI command log">{commandLog}</pre>
-   {preview.lines.length>0&&<pre className="duel-pending-echo">{preview.lines.map(line=>`${line.prompt??'Queued:'} ${line.command}\n`).join('')}</pre>}
+   {pendingLines.length>0&&<pre className="duel-pending-echo">{pendingLines.map(line=>`${line.prompt??'Queued:'} ${line.command}\n`).join('')}</pre>}
    {!readOnly&&<form onSubmit={submit}><label className="duel-prompt" htmlFor="duel-cli-command">{prompt}</label><input id="duel-cli-command" aria-label="Cisco command" ref={inputRef} autoComplete="off" spellCheck="false" maxLength={500} disabled={!enabled} value={command} onChange={event=>setCommand(event.target.value)}/></form>}
   </div>}
-  {!readOnly&&<small className="duel-terminal-sync" role="status">{enabled&&!canSubmit?'Draft only · Waiting to synchronize; commands are not being sent.':pendingOperations.length?`Sending ${pendingOperations.length} command${pendingOperations.length===1?'':'s'}…`:enabled?'Ready':'Commands are locked'}</small>}
+  {!readOnly&&<small className="duel-terminal-sync" role="status">{enabled&&!canSubmit?(pendingOperations.length?'Waiting for server confirmation · Your queued commands and draft are kept.':'Draft only · Waiting to synchronize; commands are not being sent.'):pendingOperations.length?`Sending ${pendingOperations.length} command${pendingOperations.length===1?'':'s'}…`:enabled?'Ready':'Commands are locked'}</small>}
   </section>
  </div>
 }

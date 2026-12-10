@@ -37,3 +37,13 @@ test('a late command ACK cannot restore access after denial until an authorized 
 })
 
 test('current snapshot distinguishes newer authorized data from denied access',async()=>{let next={revision:1,matchRevision:4};const sync=createDuelRefreshCoordinator(async()=>{if(next instanceof Error)throw next;return next},()=>{},()=>{});await sync.refresh();assert.equal(typeof sync.getSnapshot,'function');assert.deepEqual(sync.getSnapshot(),next);assert.equal(sync.adopt({revision:1,matchRevision:3}),false);assert.deepEqual(sync.getSnapshot(),next);next=Object.assign(new Error('Revoked'),{status:403});await sync.refresh();assert.equal(sync.getSnapshot(),null);sync.stop()})
+test('a stale transient refresh failure cannot revoke a newer command acknowledgement',async()=>{
+ let rejectLoad;const errors=[];const sync=createDuelRefreshCoordinator(()=>new Promise((resolve,reject)=>{rejectLoad=reject}),()=>{},error=>errors.push(error))
+ const pending=sync.refresh();sync.adopt({revision:2,competition:{id:'m',revision:2}});rejectLoad(new Error('Old refresh timed out'));await pending
+ assert.equal(errors.length,0);assert.equal(sync.getSnapshot().revision,2);sync.stop()
+})
+
+test('an explicit operation access denial immediately hides the snapshot and blocks late ACK adoption',()=>{
+ const errors=[],sync=createDuelRefreshCoordinator(async()=>({revision:1}),()=>{},error=>errors.push(error))
+ sync.adopt({revision:1});sync.invalidate(Object.assign(new Error('Access revoked'),{status:403}));assert.equal(sync.getSnapshot(),null);assert.equal(sync.adopt({revision:2}),false);assert.equal(errors.length,1);sync.stop()
+})

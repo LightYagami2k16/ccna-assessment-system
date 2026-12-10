@@ -3,7 +3,7 @@ import useCliDuel from '../hooks/useCliDuel'
 import useCliDuelOperationQueue from '../hooks/useCliDuelOperationQueue'
 import useAssessmentFocusMode from '../hooks/useAssessmentFocusMode'
 import useAssessmentClientSession from '../hooks/useAssessmentClientSession'
-import { getDuelPlayer, sendDuelAction, settleDuel, setDuelArenaPresence, selectDuelCharacter, duelError } from '../services/cliDuelService'
+import { getDuelPlayer, syncDuelPlayer, sendDuelAction, settleDuel, setDuelArenaPresence, selectDuelCharacter, duelError } from '../services/cliDuelService'
 import './CliDuel.css'
 import CliDuelOverlay from './CliDuelOverlay'
 import CliDuelHealthBar from './CliDuelHealthBar'
@@ -18,13 +18,16 @@ import CliDuelDeviceConsole from './CliDuelDeviceConsole'
 import {fullOperationCommand} from '../../supabase/functions/_shared/cliDuelFullProtocol.js'
 import { getDevicePrompt } from '../simulator/ciscoSimulator'
 import {getDuelInputPolicy} from '../services/cliDuelInputPolicy'
+import {duelAccessDenied} from '../services/cliDuelSync'
 
 export default function CliDuelArena({ participantId, onExit }) {
   useAssessmentFocusMode()
   const [locked, setLocked] = useState(false)
   const lease = useAssessmentClientSession({ assessmentType: 'competition', attemptId: participantId, enabled: !locked })
-  const loader = useCallback(snapshot => getDuelPlayer(participantId, lease.clientId,snapshot?.ownCommands?.at(-1)?.sequence||0), [participantId, lease.clientId])
-  const { data, error, fresh, refresh, adopt, getSnapshot } = useCliDuel(loader,undefined,5000)
+  const loader = useCallback(snapshot => snapshot?.competition?.hostControlled&&snapshot.competition.rulesVersion===3&&snapshot.competition.status==='active'
+    ? syncDuelPlayer(participantId,lease.clientId,navigator.onLine&&document.visibilityState!=='hidden',snapshot?.ownCommands?.at(-1)?.sequence||0)
+    : getDuelPlayer(participantId,lease.clientId,snapshot?.ownCommands?.at(-1)?.sequence||0), [participantId, lease.clientId])
+  const { data, error, fresh, refresh, adopt, getSnapshot, invalidate } = useCliDuel(loader,undefined,5000)
   const [command, setCommand] = useState('')
   const [pending, setPending] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -50,10 +53,25 @@ export default function CliDuelArena({ participantId, onExit }) {
   useEffect(()=>{
     if(!admitting||(!spectator&&lease.status!=='active')||lease.connectionStatus!=='online')return undefined
     let cancelled=false,inProgress=false,lastSent=0,lastEntered=null
-    async function present(){const entered=navigator.onLine&&document.visibilityState!=='hidden';if(inProgress||lastEntered===false&&!entered||presencePhase.current==='active'&&lastEntered===true&&entered&&Date.now()-lastSent<5000)return;inProgress=true;lastSent=Date.now();lastEntered=entered;try{await setDuelArenaPresence(participantId,lease.clientId,entered);if(cancelled)await setDuelArenaPresence(participantId,lease.clientId,false);else if(presencePhase.current!=='active')void refresh()}catch(failure){if(!cancelled)setMessage(duelError(failure))}finally{inProgress=false}}
+    async function present(){
+      const entered=navigator.onLine&&document.visibilityState!=='hidden'
+      if(inProgress||lastEntered===false&&!entered)return
+      // Active snapshots already carry presence. Keep the small pregame
+      // heartbeat independent so a slow snapshot cannot conceal a disconnect.
+      const current=getSnapshot()?.competition
+      const combined=current?.hostControlled&&current?.rulesVersion===3&&current?.status==='active'
+      if(combined&&entered&&presencePhase.current==='active'&&lastEntered===true)return
+      if(!combined&&presencePhase.current==='active'&&lastEntered===true&&entered&&Date.now()-lastSent<5000)return
+      inProgress=true;lastSent=Date.now();lastEntered=entered
+      try{
+        if(combined&&entered)await refresh()
+        else {await setDuelArenaPresence(participantId,lease.clientId,entered);if(!cancelled&&entered)void refresh()}
+        if(cancelled)await setDuelArenaPresence(participantId,lease.clientId,false)
+      }catch(failure){if(!cancelled)setMessage(duelError(failure))}finally{inProgress=false}
+    }
     void present();const timer=window.setInterval(present,match?.hostControlled?750:1500);document.addEventListener('visibilitychange',present)
     return()=>{cancelled=true;window.clearInterval(timer);document.removeEventListener('visibilitychange',present);void setDuelArenaPresence(participantId,lease.clientId,false).catch(()=>{})}
-  },[admitting,participantId,lease.clientId,lease.status,lease.connectionStatus,refresh,match?.hostControlled,spectator])
+  },[admitting,participantId,lease.clientId,lease.status,lease.connectionStatus,refresh,getSnapshot,match?.hostControlled,spectator])
   const terminal=['completed','cancelled','voided'].includes(match?.status)
   useEffect(() => { if (own) setLocked(terminal || own.status !== 'in_progress') }, [own,terminal])
   useEffect(() => {
@@ -74,9 +92,10 @@ export default function CliDuelArena({ participantId, onExit }) {
   }, [expired, match, terminal, refresh])
   const inputAllowed = Boolean(!terminal && fresh && data?.ownState && own?.id===participantId && own?.status === 'in_progress' && lease.status === 'active' && lease.connectionStatus === 'online' && match?.status==='active' && !expired && !countdown && !busy)
   const enabled=inputAllowed&&!pending
-  const queued=useCliDuelOperationQueue({participantId,clientId:lease.clientId,data,allowed:inputAllowed&&match?.rulesVersion===3,
+  const queueAllowed=Boolean(!terminal&&data?.ownState&&own?.id===participantId&&own?.status==='in_progress'&&lease.status==='active'&&match?.status==='active'&&!expired&&!countdown&&!busy)
+  const queued=useCliDuelOperationQueue({participantId,clientId:lease.clientId,data,allowed:queueAllowed&&match?.rulesVersion===3,ready:inputAllowed,
     onAccepted:result=>{setMessage('');adopt(result);const current=getSnapshot();return current?.ownParticipant?.id===participantId&&current?.competition?.id===result.competition?.id&&Number(current.revision)>=Number(result.revision)?current:false},
-    onError:({error,uncertain})=>{setMessage(`${duelError(error)} ${uncertain?'Retry the same command before continuing.':'Review the saved commands below.'}`);void refresh()},
+    onError:({error,uncertain})=>{setMessage(`${duelError(error)} ${uncertain?'Retry the same command before continuing.':'Review the saved commands below.'}`);if(duelAccessDenied(error))invalidate(error);else void refresh()},
     onDiscard:items=>{setUnsent(previous=>[...previous,...items].slice(-40));setMessage('Some buffered commands need review. Their text is kept below.')},
   })
   const enqueueCommand=queued.enqueue
@@ -118,7 +137,7 @@ export default function CliDuelArena({ participantId, onExit }) {
     {match?.status==='completed'&&own&&!outcomeDismissed&&<CliDuelOverlay kind={draw||!winners.length?'result':won?'victory':'defeated'} title={draw?'DRAW':!winners.length?'DUEL COMPLETE':won?'VICTORY':'DEFEATED'} onClose={()=>setOutcomeDismissed(true)}><CliDuelCharacter characterId={own.characterId} size="result" showName/><p>{match.endReason==='knockout'?'The duel ended by knockout.':'Final ranking uses score, then finish time.'}</p></CliDuelOverlay>}
 
     {showBattle && data?.task && match?.rulesVersion!==3 && <section className="duel-task"><h3>Configuration task</h3><p>{data.task.instructions}</p></section>}
-    {showBattle && data?.ownState && match?.rulesVersion===3 && <CliDuelDeviceConsole data={data} enabled={inputPolicy.canDraft} canSubmit={inputAllowed&&inputPolicy.canSubmit} onOperation={enqueueOperation} readOnly={spectator} pendingOperations={queued.entries}/>}
+    {showBattle && data?.ownState && match?.rulesVersion===3 && <CliDuelDeviceConsole data={data} enabled={inputPolicy.canDraft} canSubmit={inputAllowed&&inputPolicy.canSubmit} onOperation={enqueueOperation} readOnly={spectator} pendingOperations={queued.entries} uncertain={queued.uncertain}/>}
     {showBattle && data?.ownState && match?.rulesVersion!==3 && <><div className="duel-terminal" aria-label="Your CLI command log" role="log">{data.ownCommands?.map(entry => <div key={entry.sequence}><code>{entry.command}</code>{entry.output && <pre>{entry.output}</pre>}</div>)}</div>
       <p className="duel-prompt"><code>{getDevicePrompt(data.ownState)}</code></p><form onSubmit={submit} className="duel-command"><label>Cisco command<input autoComplete="off" spellCheck="false" maxLength={500} value={command} disabled={!enabled} onChange={e => setCommand(e.target.value)} /></label><button className="primary" disabled={!enabled || !command.trim()}>Send command</button></form></>}
     {queued.uncertain&&!terminal&&own?.status==='in_progress'&&<div className="duel-actions"><button type="button" className="secondary" disabled={!inputAllowed||queued.sending} onClick={queued.retry}>Retry same command</button><button type="button" className="secondary" onClick={refresh}>Resynchronize</button></div>}

@@ -27,3 +27,58 @@ test('a pause before dispatch preserves the operation without sending it',async(
 test('a newer authorized snapshot keeps the buffer moving with its canonical revision',async()=>{
  const calls=[];const queue=createDuelOperationQueue({createRequest:(entry,revision)=>({sequence:revision+1,expectedRevision:revision,...entry}),send:payload=>new Promise(resolve=>calls.push({payload,resolve})),onAccepted:()=>({revision:3,competition:{status:'active'},ownParticipant:{status:'in_progress'}}),onChange:()=>{},onError:()=>{},onDiscard:()=>assert.fail('An authorized newer snapshot must not discard the buffer')});queue.update({revision:0,allowed:true});command(queue);command(queue,'conf t');await flush();calls[0].resolve(ack(1));await flush();assert.equal(calls[1].payload.expectedRevision,3);assert.equal(calls[1].payload.sequence,4);queue.dispose()
 })
+
+test('temporary synchronization loss preserves the buffer and resumes only after readiness returns',async()=>{
+ const {queue,calls,discarded}=setup();command(queue);command(queue,'conf t');await flush()
+ queue.update({revision:0,allowed:true,ready:false});calls[0].resolve(ack(1));await flush()
+ assert.equal(calls.length,1);assert.equal(discarded.length,0);assert.equal(queue.getState().entries.length,1)
+ assert.equal(command(queue,'hostname Campus'),false)
+ queue.update({revision:1,allowed:true,ready:true});await flush();assert.equal(calls.length,2);assert.equal(calls[1].payload.operation.command,'conf t');queue.dispose()
+})
+
+test('an exact saved command reconciles an uncertain request without resubmitting it',async()=>{
+ const {queue,calls,discarded}=setup();command(queue);command(queue,'conf t');await flush();const payload=calls[0].payload
+ calls[0].reject(new Error('Response lost after commit'));await flush()
+ const snapshot={...ack(1),ownCommands:[{commandId:payload.commandId,sequence:payload.sequence,deviceId:'d1',command:'enable',accepted:true}]}
+ queue.update({revision:1,allowed:true,ready:true,snapshot});await flush()
+ assert.equal(queue.getState().uncertain,false);assert.equal(discarded.length,0);assert.equal(calls.length,2);assert.equal(calls[1].payload.operation.command,'conf t');assert.equal(calls[1].payload.sequence,2);queue.dispose()
+})
+
+test('a newer revision or a different command identity cannot acknowledge an uncertain request',async()=>{
+ const {queue,calls}=setup();command(queue);await flush();calls[0].reject(new Error('Unknown transport'));await flush()
+ for(const commandId of [undefined,'someone-else'])queue.update({revision:9,allowed:true,ready:true,snapshot:{...ack(9),ownCommands:[{commandId,sequence:1,deviceId:'d1',command:'enable',accepted:true}]}})
+ await flush();assert.equal(queue.getState().uncertain,true);assert.equal(calls.length,1);queue.dispose()
+})
+
+test('snapshot confirmation invalidates a late transport and never lets it consume the next entry',async()=>{
+ const {queue,calls}=setup();command(queue);command(queue,'conf t');await flush();const p=calls[0].payload
+ queue.update({revision:1,allowed:true,ready:true,snapshot:{...ack(1),ownCommands:[{commandId:p.commandId,sequence:1,deviceId:'d1',command:'enable',accepted:true}]}});await flush()
+ assert.equal(calls.length,2);assert.equal(queue.isCurrentRequest(p.commandId),false)
+ calls[0].resolve(ack(1));await flush();assert.equal(queue.getState().entries.length,1);calls[1].resolve(ack(2));await flush();assert.equal(queue.getState().entries.length,0);queue.dispose()
+})
+
+test('a late failure after snapshot confirmation cannot freeze the next command',async()=>{
+ const {queue,calls,failures}=setup();command(queue);command(queue,'conf t');await flush();const p=calls[0].payload
+ queue.update({revision:1,allowed:true,snapshot:{...ack(1),ownCommands:[{commandId:p.commandId,sequence:1,deviceId:'d1',command:'enable',accepted:true}]}});await flush()
+ calls[0].reject(Object.assign(new Error('Old transport failed'),{status:500}));await flush();assert.equal(queue.getState().uncertain,false);assert.equal(failures.length,0);assert.equal(queue.isCurrentRequest(calls[1].payload.commandId),true)
+ calls[1].resolve(ack(2));await flush();assert.equal(queue.getState().entries.length,0);queue.dispose()
+})
+
+test('readiness lost before dispatch preserves an unsent operation without sending it',async()=>{
+ const {queue,calls,discarded}=setup();command(queue);queue.update({revision:0,allowed:true,ready:false});await flush()
+ assert.equal(calls.length,0);assert.equal(discarded.length,0);assert.equal(queue.getState().entries.length,1)
+ queue.update({revision:0,allowed:true,ready:true});await flush();assert.equal(calls.length,1);assert.equal(calls[0].payload.operation.command,'enable');queue.dispose()
+})
+
+test('a late authorization denial still stops subsequent commands after snapshot reconciliation',async()=>{
+ const {queue,calls,failures,accepted}=setup();command(queue);command(queue,'conf t');command(queue,'hostname Campus');await flush();const p=calls[0].payload
+ queue.update({revision:1,allowed:true,snapshot:{...ack(1),ownCommands:[{commandId:p.commandId,sequence:1,deviceId:'d1',command:'enable',accepted:true}]}});await flush();assert.equal(calls.length,2)
+ calls[0].reject(Object.assign(new Error('Access revoked'),{status:403}));await flush();assert.equal(failures.length,1);assert.equal(queue.getState().entries.length,0);assert.equal(queue.isCurrentRequest(calls[1].payload.commandId),false);assert.equal(command(queue,'end'),false)
+ calls[1].resolve(ack(2));await flush();assert.equal(accepted.length,1);assert.equal(calls.length,2);queue.dispose()
+})
+
+test('readiness loss immediately before an uncertain retry preserves its original ID and body',async()=>{
+ const {queue,calls}=setup();command(queue);await flush();const original=structuredClone(calls[0].payload)
+ calls[0].reject(new Error('Response lost'));await flush();queue.retry();queue.update({revision:7,allowed:true,ready:false});await flush();assert.equal(calls.length,1)
+ queue.update({revision:7,allowed:true,ready:true});await flush();assert.deepEqual(calls[1].payload,original);queue.dispose()
+})

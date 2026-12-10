@@ -1,9 +1,54 @@
 import {test,expect} from '@playwright/test'
 import {executeFullDuelOperation} from '../../supabase/functions/_shared/cliDuelFullProtocol.js'
 test.use({video:'off'})
+
+test('late operation denial after snapshot confirmation clears access and cannot be undone by another ACK',async({page})=>{
+ const game=fixture(),requests=[];let denied=false,releaseOne,releaseTwo;await rpcRoutes(page,game)
+ await page.route(/\/rest\/v1\/rpc\/(?:get_cli_duel_player_updates|sync_cli_duel_player)$/,route=>denied?route.fulfill({status:403,json:{code:'P0001',message:'Access revoked'}}):route.fallback())
+ await page.route('**/functions/v1/cli-duel',async route=>{const payload=route.request().postDataJSON();requests.push(payload);const result=executeFullDuelOperation(game.task,game.ownState,payload);game.ownState=result.state;game.revision=payload.sequence;game.matchRevision++;game.ownCommands.push({commandId:payload.commandId,sequence:payload.sequence,deviceId:payload.deviceId,command:payload.operation.command,promptBefore:result.promptBefore,accepted:result.accepted});const ack={...structuredClone(game),serverNow:new Date().toISOString()};if(requests.length===1){await new Promise(resolve=>{releaseOne=resolve});await route.fulfill({status:403,json:{error:'Access revoked'}})}else{await new Promise(resolve=>{releaseTwo=resolve});await route.fulfill({json:ack})}})
+ try{
+  await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled();await input.fill('enable');await input.press('Enter');await expect.poll(()=>typeof releaseOne).toBe('function');await input.fill('conf t');await input.press('Enter');await input.fill('hostname Campus');await input.press('Enter');await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect.poll(()=>typeof releaseTwo).toBe('function');denied=true;releaseOne();await expect(input).toHaveCount(0);releaseTwo();await expect(page.getByRole('alert').filter({hasText:'Access revoked'})).toBeVisible();await page.waitForTimeout(300);await expect(input).toHaveCount(0);expect(requests).toHaveLength(2)
+ }finally{releaseOne?.();releaseTwo?.()}
+})
+
+test('returning to a visible active arena restores presence immediately through a combined pulse',async({page})=>{
+ const game=fixture(),presence=[];await rpcRoutes(page,game)
+ await page.route(/\/rest\/v1\/rpc\/(?:set_cli_duel_arena_presence|sync_cli_duel_player)$/,async route=>{presence.push(route.request().postDataJSON().p_entered);await route.fallback()})
+ await page.goto(`/?uat-role=student#/student/competition/${pid}`);await expect(page.getByRole('textbox',{name:'Cisco command',exact:true})).toBeEnabled();await expect.poll(()=>presence.filter(Boolean).length).toBeGreaterThan(0)
+ await page.evaluate(()=>{window.__duelHidden=true;Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__duelHidden?'hidden':'visible'});document.dispatchEvent(new Event('visibilitychange'))});await expect.poll(()=>presence.at(-1)).toBe(false)
+ await page.evaluate(()=>{window.__duelHidden=false;document.dispatchEvent(new Event('visibilitychange'))});await expect.poll(()=>presence.at(-1)).toBe(true)
+})
+
+test('a saved exact command ID recovers a lost ACK and continues the original buffer without a manual retry',async({page})=>{
+ const game=fixture(),requests=[];let releaseFirst;await rpcRoutes(page,game)
+ await page.route('**/functions/v1/cli-duel',async route=>{
+  const payload=route.request().postDataJSON();requests.push(payload)
+  if(requests.length===1)await new Promise(resolve=>{releaseFirst=resolve})
+  const result=executeFullDuelOperation(game.task,game.ownState,payload);game.ownState=result.state;game.revision=payload.sequence;game.matchRevision++
+  game.ownCommands.push({commandId:payload.commandId,sequence:payload.sequence,deviceId:payload.deviceId,command:payload.operation.command,promptBefore:result.promptBefore,output:result.output,accepted:result.accepted})
+  await route.fulfill(requests.length===1?{status:502,json:{error:'Response lost after commit'}}:{json:{...structuredClone(game),serverNow:new Date().toISOString()}})
+ })
+ try{
+  await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled()
+  await input.fill('enable');await input.press('Enter');await expect.poll(()=>typeof releaseFirst).toBe('function');await input.fill('conf t');await input.press('Enter');await input.fill('unfinished draft');releaseFirst()
+  await expect.poll(()=>requests.length).toBe(2);await expect(page.locator('.duel-prompt')).toHaveText('Switch(config)#');await expect(input).toHaveValue('unfinished draft');await expect(page.locator('.duel-pending-echo')).toHaveCount(0)
+  expect(requests.map(p=>p.operation.command)).toEqual(['enable','conf t']);expect(requests.map(p=>p.sequence)).toEqual([1,2])
+ }finally{releaseFirst?.()}
+})
+
+test('a transient refresh error keeps queued navigation and a draft while commands wait for confirmation',async({page})=>{
+ const game=fixture(),requests=[];let failed=false,releaseFirst;await rpcRoutes(page,game)
+ await page.route(/\/rest\/v1\/rpc\/(?:get_cli_duel_player_updates|sync_cli_duel_player)$/,route=>failed?route.fulfill({status:504,json:{code:'PGRST003',message:'Temporary pool timeout'}}):route.fallback())
+ await page.route('**/functions/v1/cli-duel',async route=>{const payload=route.request().postDataJSON();requests.push(payload);if(requests.length===1)await new Promise(resolve=>{releaseFirst=resolve});const result=executeFullDuelOperation(game.task,game.ownState,payload);game.ownState=result.state;game.revision=payload.sequence;game.matchRevision++;game.ownCommands.push({sequence:payload.sequence,commandId:payload.commandId,deviceId:payload.deviceId,command:payload.operation.command,promptBefore:result.promptBefore,accepted:result.accepted});await route.fulfill({json:{...structuredClone(game),serverNow:new Date().toISOString()}})})
+ try{
+  await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled();await input.fill('enable');await input.press('Enter');await expect.poll(()=>typeof releaseFirst).toBe('function');await input.fill('conf t');await input.press('Enter');await input.fill('keep this draft')
+  failed=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(page.getByRole('alert').filter({hasText:'Temporary pool timeout'})).toBeVisible();await expect(page.locator('.duel-prompt')).toHaveText('Switch(config)#');await expect(page.locator('.duel-terminal-sync')).toContainText('Your queued commands and draft are kept')
+  failed=false;releaseFirst();await expect.poll(()=>requests.length).toBe(2);await expect(page.locator('.duel-pending-echo')).toHaveCount(0);await expect(input).toHaveValue('keep this draft');expect(requests.map(p=>p.operation.command)).toEqual(['enable','conf t'])
+ }finally{releaseFirst?.()}
+})
 const mid='00000000-0000-4000-8000-000000000091',pid='00000000-0000-4000-8000-000000000092'
 function fixture(){const participants=[{id:pid,displayName:'Player One',isOwn:true,status:'in_progress',inArena:true,characterId:'asta',hp:100,maximumHp:100,scorePoints:0,maximumPoints:20},{id:'enemy',displayName:'Player Two',status:'in_progress',inArena:true,characterId:'saitama',hp:100,maximumHp:100,scorePoints:0,maximumPoints:20}];return {competition:{id:mid,title:'Responsive duel',hostControlled:true,hasStarted:true,rulesVersion:3,status:'active',canHost:false,revision:10,startsAt:new Date(Date.now()-1000).toISOString(),deadline:new Date(Date.now()+300000).toISOString()},participants,ownParticipant:participants[0],revision:0,matchRevision:10,ownCommands:[],ownState:{activeDeviceId:'d1',deviceStates:{d1:{hostname:'Switch',deviceType:'switch',mode:'user_exec',interfaces:{},vlans:{},users:{},lines:{}}}},task:{title:'Responsive duel',instructions:'Set hostname Campus.',devices:[{id:'d1',label:'Switch',hostname:'Switch',type:'switch'}],topology:{links:[]}}}}
-async function rpcRoutes(page,game,{holdReads=()=>false,waitReads=Promise.resolve()}={}){await page.route('**/rest/v1/**',async route=>{const name=new URL(route.request().url()).pathname.split('/').at(-1),snapshot=structuredClone(game);if(name==='get_cli_duel_player_updates'&&holdReads())await waitReads;await route.fulfill({json:name==='get_cli_duel_workspace'?{canHost:game.competition.canHost,matches:[snapshot],compatibleLabs:[],candidates:[]}:name==='get_cli_duel_player_updates'?{...snapshot,serverNow:new Date().toISOString()}:['get_cli_duel_host_arena_updates','get_cli_duel'].includes(name)?{...snapshot,serverNow:new Date().toISOString(),players:game.participants.map(p=>({...p,state:game.ownState,commands:[]}))}:name==='claim_assessment_client_session'?{claimed:true}:null})})}
+async function rpcRoutes(page,game,{holdReads=()=>false,waitReads=Promise.resolve()}={}){await page.route('**/rest/v1/**',async route=>{const name=new URL(route.request().url()).pathname.split('/').at(-1),snapshot=structuredClone(game);if(['get_cli_duel_player_updates','sync_cli_duel_player'].includes(name)&&holdReads())await waitReads;await route.fulfill({json:name==='get_cli_duel_workspace'?{canHost:game.competition.canHost,matches:[snapshot],compatibleLabs:[],candidates:[]}:['get_cli_duel_player_updates','sync_cli_duel_player'].includes(name)?{...snapshot,serverNow:new Date().toISOString()}:['get_cli_duel_host_arena_updates','get_cli_duel'].includes(name)?{...snapshot,serverNow:new Date().toISOString(),players:game.participants.map(p=>({...p,state:game.ownState,commands:[]}))}:name==='claim_assessment_client_session'?{claimed:true}:null})})}
 
 test('mode prompts advance before delayed ACKs while ports, HP and scores remain confirmed',async({page},testInfo)=>{
  test.slow();const game=fixture(),requests=[],gates=[];game.task.configuredPorts=[{deviceId:'d1',interface:'g0/1'}];await rpcRoutes(page,game)
@@ -19,7 +64,7 @@ test('mode prompts advance before delayed ACKs while ports, HP and scores remain
 
 test('transient refresh failure preserves typing but cannot send until a successful refresh',async({page})=>{
  const game=fixture();let failed=false,sends=0;await rpcRoutes(page,game)
- await page.route('**/rest/v1/rpc/get_cli_duel_player_updates',route=>failed?route.fulfill({status:504,json:{message:'Temporary pool timeout',code:'PGRST003'}}):route.fallback())
+ await page.route(/\/rest\/v1\/rpc\/(?:get_cli_duel_player_updates|sync_cli_duel_player)$/,route=>failed?route.fulfill({status:504,json:{message:'Temporary pool timeout',code:'PGRST003'}}):route.fallback())
  await page.route('**/functions/v1/cli-duel',async route=>{sends++;const payload=route.request().postDataJSON(),result=executeFullDuelOperation(game.task,game.ownState,payload);game.ownState=result.state;game.revision=payload.sequence;game.matchRevision++;await route.fulfill({json:{...game,ownCommands:[{sequence:1,command:payload.operation.command,deviceId:'d1',accepted:true}]}})})
  await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled()
  failed=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(page.getByRole('alert').filter({hasText:'Temporary pool timeout'})).toBeVisible()
@@ -42,7 +87,7 @@ test('temporary overload retries the same request while drafting stays editable'
 
 test('phase changes never send an arena departure while the player remains mounted',async({page})=>{
  const game=fixture(),presence=[];game.competition.arenaEntryRequired=true;await rpcRoutes(page,game)
- await page.route('**/rest/v1/rpc/set_cli_duel_arena_presence',async route=>{presence.push(route.request().postDataJSON().p_entered);await route.fallback()})
+ await page.route(/\/rest\/v1\/rpc\/(?:set_cli_duel_arena_presence|sync_cli_duel_player)$/,async route=>{presence.push(route.request().postDataJSON().p_entered);await route.fallback()})
  await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled();await expect.poll(()=>presence.filter(Boolean).length).toBeGreaterThan(0);presence.length=0
  game.competition.status='paused';await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(page.getByRole('timer')).toContainText('Paused');await page.waitForTimeout(1000);expect(presence.filter(entered=>!entered)).toEqual([])
  game.competition.status='countdown';game.competition.startsAt=new Date(Date.now()+5000).toISOString();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await expect(page.locator('.duel-countdown__number')).toBeVisible();await page.waitForTimeout(1000);expect(presence.filter(entered=>!entered)).toEqual([])
@@ -88,7 +133,7 @@ test('uncertain ACK retries the exact request and never duplicates queued comman
  finally{releaseFirst?.()}
 })
 test('late command response cannot restore a terminal after access is revoked',async({page})=>{
- const game=fixture();let denied=false,releaseAck;await rpcRoutes(page,game);await page.route('**/rest/v1/rpc/get_cli_duel_player_updates',route=>denied?route.fulfill({status:403,json:{message:'Access revoked',code:'P0001'}}):route.fallback());await page.route('**/functions/v1/cli-duel',async route=>{const payload=route.request().postDataJSON(),result=executeFullDuelOperation(game.task,game.ownState,payload);const ack={...structuredClone(game),revision:1,matchRevision:11,ownState:result.state,ownCommands:[{sequence:1,deviceId:'d1',command:'enable',promptBefore:'Switch>',output:''}]};await new Promise(resolve=>{releaseAck=resolve});await route.fulfill({json:ack})})
+ const game=fixture();let denied=false,releaseAck;await rpcRoutes(page,game);await page.route(/\/rest\/v1\/rpc\/(?:get_cli_duel_player_updates|sync_cli_duel_player)$/,route=>denied?route.fulfill({status:403,json:{message:'Access revoked',code:'P0001'}}):route.fallback());await page.route('**/functions/v1/cli-duel',async route=>{const payload=route.request().postDataJSON(),result=executeFullDuelOperation(game.task,game.ownState,payload);const ack={...structuredClone(game),revision:1,matchRevision:11,ownState:result.state,ownCommands:[{sequence:1,deviceId:'d1',command:'enable',promptBefore:'Switch>',output:''}]};await new Promise(resolve=>{releaseAck=resolve});await route.fulfill({json:ack})})
  try{await page.goto(`/?uat-role=student#/student/competition/${pid}`);const input=page.getByRole('textbox',{name:'Cisco command',exact:true});await expect(input).toBeEnabled();await input.fill('enable');await input.press('Enter');await expect.poll(()=>typeof releaseAck).toBe('function');denied=true;await expect(page.getByRole('alert').filter({hasText:'Access revoked'})).toBeVisible();await expect(input).toHaveCount(0);releaseAck();await page.waitForTimeout(1200);await expect(input).toHaveCount(0);await expect(page.getByRole('alert').filter({hasText:'Access revoked'})).toBeVisible()}
  finally{releaseAck?.()}
 })

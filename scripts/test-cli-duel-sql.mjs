@@ -296,6 +296,13 @@ try{
  }
  if(process.env.DUEL_CONCURRENCY_TEST){
   await db.exec('reset role');await db.exec(await file('085_cli_duel_concurrency.sql'));await db.exec(await file('085_cli_duel_concurrency.sql'))
+  if(process.env.DUEL_CAPACITY_TEST){
+   await db.exec(await file('086_cli_duel_capacity_and_recovery.sql'));await db.exec(await file('086_cli_duel_capacity_and_recovery.sql'))
+   await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-capacity.sql',import.meta.url),'utf8')+'rollback;')
+   await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-incremental-grading.sql',import.meta.url),'utf8')+'rollback;')
+   await db.exec('begin;update cli_duel_private.grading_settings set audit=false;'+await readFile(new URL('../tests/sql/cli-duel-incremental-matrix.sql',import.meta.url),'utf8')+'rollback;')
+   console.log('PASS086 twice: combined presence/read, exact IDs, navigation grading reuse, privacy and explicit countdown departure.')
+  }
   await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-concurrency.sql',import.meta.url),'utf8')+'rollback;')
   const configuration={title:'Concurrent verified duel',description:'',instructions:'Set hostname Campus.',durationMinutes:5,devices:[{id:'d1',label:'Switch',hostname:'Switch',type:'switch'}],topology:{links:[]},criteria:[{deviceId:'d1',type:'hostname',target:'',expected:'Campus',points:10},{deviceId:'d1',type:'config_saved',target:'',expected:'',points:10}]},combat={startingHp:100,damage:[100,0]},definition=prepareFullDuelDefinition(configuration,combat)
   await service();const ctx=await rpc('cli_duel_configuration_context',[id(5),null,null]),match=await rpc('cli_duel_create',[id(5),{action:'create',rulesVersion:3,title:configuration.title,durationMinutes:5,configuration,combat,participantSelections:[{studentId:id(1),classId:null},{studentId:id(2),classId:null}],allowReview:false},ctx.fingerprint,createFullDuelInitialState(definition)])
@@ -307,14 +314,17 @@ try{
   await db.exec("create schema if not exists realtime;create temp table duel_broadcast_probe(revision bigint);grant select on pg_temp.duel_broadcast_probe to service_role;create function realtime.send(p_payload jsonb,p_event text,p_topic text,p_private boolean) returns void language sql as $$ insert into pg_temp.duel_broadcast_probe values((p_payload->>'revision')::bigint) $$;")
   if(process.env.DUEL_BROADCAST_BASELINE)await loadFunction('074_cli_duel_pilot.sql','cli_duel_bump')
   let request,outcome,result;await service();for(const [index,command] of ['enable','conf t','hostname Campus'].entries()){
-   request={...paused,commandId:id(921+index),sequence:index+1,expectedRevision:index,operation:{type:'command',command}};const context=await rpc('cli_duel_operation_context',[id(1),request]);outcome=executeFullDuelOperation(context.definition,context.state,request);result=await rpc('cli_duel_commit_operation_updates',[id(1),request,outcome]);assert.equal(result.revision,index+1);assert.equal(result.commandsAfter,index);if(index<2){assert.equal(result.ownCommands.length,1);assert.equal((await db.query('select count(*)::int n from pg_temp.duel_broadcast_probe')).rows[0].n,0,'Navigation must not broadcast unchanged public scores')}
+   request={...paused,commandId:id(921+index),sequence:index+1,expectedRevision:index,operation:{type:'command',command}};const context=await rpc('cli_duel_operation_context',[id(1),request]);outcome=executeFullDuelOperation(context.definition,context.state,request);result=await rpc('cli_duel_commit_operation_updates',[id(1),request,outcome]);assert.equal(result.revision,index+1);assert.equal(result.commandsAfter,index);if(index<2){assert.equal(result.ownCommands.find(entry=>entry.sequence===index+1)?.promptBefore,outcome.promptBefore,'Player transcript must expose the verified pre-command prompt');assert.equal(result.ownCommands.length,1);assert.equal((await db.query('select count(*)::int n from pg_temp.duel_broadcast_probe')).rows[0].n,0,'Navigation must not broadcast unchanged public scores')}
   }
   assert.equal(result.competition.status,'completed');assert.equal(result.competition.winnerParticipantId,one);assert.equal(result.ownParticipant.scorePoints,10);assert.equal(result.participants.find(p=>p.id===two).hp,0)
   assert.ok((await db.query('select count(*)::int n from pg_temp.duel_broadcast_probe')).rows[0].n>0,'Score, HP and game completion must broadcast')
-  assert.equal((await rpc('cli_duel_commit_operation_updates',[id(1),request,outcome])).duplicate,true);await db.exec('reset role');assert.equal((await db.query('select count(*)::int n from public.cli_competition_objective_hits where participant_id=$1',[one])).rows[0].n,1);assert.equal((await db.query('select count(*)::int n from cli_duel_private.grade_cache where participant_id in ($1,$2)',[one,two])).rows[0].n,0)
+  assert.equal((await rpc('cli_duel_commit_operation_updates',[id(1),request,outcome])).duplicate,true);await db.exec('reset role');
+  assert.deepEqual((await db.query('select prompt_before from public.cli_competition_commands where participant_id=$1 order by sequence',[one])).rows.map(row=>row.prompt_before),['Switch>','Switch#','Switch(config)#'],'Verified commits must retain each historical pre-command prompt');
+  assert.equal((await db.query('select count(*)::int n from public.cli_competition_objective_hits where participant_id=$1',[one])).rows[0].n,1);assert.equal((await db.query('select count(*)::int n from cli_duel_private.grade_cache where participant_id in ($1,$2)',[one,two])).rows[0].n,0)
   console.log('PASS085 twice: incremental readers, compatibility, access, lighter presence and authoritative expiration.')
   console.log('PASS085 gameplay: pause/resume, real simulator outcomes, per-command deltas, strict scoring, KO, exact duplicate replay and cache cleanup.')
  }
+ if(process.env.DUEL_EXPORT_TEST){await db.exec(await file('087_cli_duel_results_export.sql'));await db.exec(await file('087_cli_duel_results_export.sql'));await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-results-export.sql',import.meta.url),'utf8')+'rollback;')}
  console.log('PASS atomic start, ordinary quiz/CLI session barriers and retained cancelled history.')
  console.log('PASS extended SQL: actual grading, undo/HP, dedup/stale rejection, browser lease, auto-completion, key/review isolation, release withdrawal, timeout exact ties, rematches, void and role/ban/ownership changes.')
 

@@ -1,14 +1,37 @@
 import {test,expect} from '@playwright/test'
 test.use({video:'off'})
+
+test('player autocomplete only opens for typed names and selects directly with mouse or keyboard',async({page})=>{
+ const candidates=[{studentId:'s1',displayName:'Ana Reyes',email:'ana@example.test',classId:'c1',className:'Class A'},{studentId:'s1',displayName:'Ana Reyes',classId:'c2',className:'Class B'},{studentId:'s2',displayName:'Ben Cruz',classId:'c1',className:'Class A'}]
+ await page.route('**/rest/v1/**',route=>route.fulfill({json:new URL(route.request().url()).pathname.endsWith('get_cli_duel_workspace')?{canHost:true,matches:[],compatibleLabs:[],candidates}:[]}))
+ await page.goto('/?uat-role=instructor#/instructor/competitions');await page.getByRole('button',{name:'Create duel',exact:true}).click()
+ const one=page.getByRole('combobox',{name:'Player 1',exact:true}),two=page.getByRole('combobox',{name:'Player 2',exact:true})
+ await one.focus();await expect(page.getByRole('listbox')).toHaveCount(0)
+ await one.fill('  ANA  ');await expect(page.getByRole('listbox',{name:'Player 1 matching students',exact:true}).getByRole('option')).toHaveCount(2);await expect(page.getByRole('option',{name:/Ben/})).toHaveCount(0)
+ await page.getByRole('option',{name:'Ana Reyes Class B',exact:true}).click()
+ await expect(one).toHaveValue('Ana Reyes');await expect(page.getByRole('listbox')).toHaveCount(0)
+ await two.fill('ana');await expect(page.getByRole('option',{name:/Ana/}).first()).toBeDisabled();await expect(page.getByRole('option',{name:/Ana/}).nth(1)).toBeDisabled()
+ await two.fill('missing-name');await expect(page.getByText('No students match this name.',{exact:true})).toBeVisible()
+ await two.fill(' ');await expect(page.getByRole('listbox')).toHaveCount(0)
+ await two.fill('ben');await two.press('ArrowDown');await two.press('Enter');await expect(two).toHaveValue('Ben Cruz');await expect(page.getByRole('listbox')).toHaveCount(0)
+ await one.fill('Ben');await expect(page.getByText('Selected: Ana Reyes · Class B',{exact:true})).toHaveCount(0)
+ await one.press('Escape');await expect(page.getByRole('listbox')).toHaveCount(0)
+ await page.getByRole('button',{name:'Clear Player 1',exact:true}).click();await expect(one).toHaveValue('');await expect(page.getByRole('listbox')).toHaveCount(0)
+ await one.fill('ana');
+ await page.getByRole('heading',{name:'Player 2',exact:true}).click();await expect(page.getByRole('listbox')).toHaveCount(0)
+ await page.setViewportSize({width:390,height:844});await one.fill('ana');const box=await page.getByRole('listbox').boundingBox();expect(box.width).toBeLessThanOrEqual(390)
+})
+
 test('instructor has a separate duel workspace with scoped candidates and setup feedback',async({page})=>{
  await page.route('**/rest/v1/**',route=>{const name=new URL(route.request().url()).pathname.split('/').at(-1);return route.fulfill({json:name==='get_cli_duel_workspace'?{canHost:true,matches:[],compatibleLabs:[{id:'lab',title:'Single switch',errors:[],durationMinutes:5}],candidates:[{studentId:'s1',displayName:'Student One',classId:'c1',className:'My class'},{studentId:'s2',displayName:'Student Two',classId:'c1',className:'My class'}]}:[]})})
  await page.goto('/?uat-role=instructor#/instructor/competitions')
  await expect(page.getByRole('heading',{name:'CLI Duels',exact:true,level:2})).toBeVisible()
  await page.getByRole('button',{name:'Create duel',exact:true}).click()
  await expect(page.getByLabel('Duration (minutes)',{exact:true})).toHaveAttribute('max','480')
- await expect(page.getByRole('combobox',{name:'Player 1',exact:true}).locator('option')).toHaveCount(3)
- await page.getByRole('combobox',{name:'Player 1',exact:true}).selectOption(JSON.stringify(['s1','c1']))
- await expect(page.getByRole('combobox',{name:'Player 2',exact:true}).locator('option').nth(1)).toHaveJSProperty('disabled',true)
+ await page.getByRole('combobox',{name:'Player 1',exact:true}).fill('Student One')
+ await page.getByRole('option',{name:'Student One My class',exact:true}).click()
+ await page.getByRole('combobox',{name:'Player 2',exact:true}).fill('Student One')
+ await expect(page.getByRole('option',{name:'Student One My class',exact:true})).toBeDisabled()
 })
 test('student duel page does not expose host creation',async({page})=>{
  await page.route('**/rest/v1/**',route=>route.fulfill({json:new URL(route.request().url()).pathname.endsWith('get_cli_duel_workspace')?{canHost:false,matches:[],candidates:[],compatibleLabs:[]}:[]}))

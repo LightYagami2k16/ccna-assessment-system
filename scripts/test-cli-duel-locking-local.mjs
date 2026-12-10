@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-const settings=JSON.parse((await readFile(join(tmpdir(),'ccna-latency-settings-private.json'),'utf8')).replace(/^\uFEFF/,''))
+const settings=JSON.parse((await readFile(process.env.DUEL_LOCAL_SETTINGS||join(tmpdir(),'ccna-latency-settings-private.json'),'utf8')).replace(/^\uFEFF/,''))
 assert.equal(settings.API_URL,'http://127.0.0.1:55321')
 const run=promisify(execFile),container='supabase_db_ccna-cli-duel-local-20261116'
 const args=['exec','-i',container,'psql','-U','postgres','-d','postgres','-At','-v','ON_ERROR_STOP=1']
@@ -31,6 +31,12 @@ try{
   b=connection();b.send(`begin;set statement_timeout='10s';select set_config('request.jwt.claim.sub','${fixture.actor}',true);select public.${status==='active'?'get_cli_duel_player_updates':'set_cli_duel_arena_presence'}('${fixture.pid}','${client}',${status==='active'?'0':'true'});select 'NO_MATCH_WAIT';rollback;`);await b.marker('NO_MATCH_WAIT');a.close();b.close();await new Promise(r=>setTimeout(r,200))
  }
  console.log('PASS real held-match regression: active reads and countdown heartbeats finish while another connection holds the match lock.')
+ if(process.env.DUEL_CAPACITY_TEST){
+  await sql(`update public.cli_competitions set status='active',starts_at=clock_timestamp()-interval '1 minute' where id='${fixture.cid}'`)
+  a=connection();a.send(`begin;set statement_timeout='15s';select id from public.cli_competitions where id='${fixture.cid}' for update;select 'MATCH_HELD';`);await a.marker('MATCH_HELD')
+  b=connection();b.send(`begin;set statement_timeout='10s';select set_config('request.jwt.claim.sub','${fixture.actor}',true);select public.sync_cli_duel_player('${fixture.pid}','${client}',true,0);select 'SYNC_NO_MATCH_WAIT';rollback;`);await b.marker('SYNC_NO_MATCH_WAIT');a.close();b.close();await new Promise(r=>setTimeout(r,200))
+  console.log('PASS combined active synchronization completes without waiting on a healthy match lock.')
+ }
 }finally{
  a?.close();b?.close();await new Promise(r=>setTimeout(r,300))
  await sql(`begin;delete from public.active_assessment_sessions where student_id='${fixture.actor}' and client_id='${client}';update public.cli_competition_participants set status=${quote(fixture.pstatus)} where id='${fixture.pid}';update public.cli_competitions set status=${quote(fixture.cstatus)},deadline=${quote(fixture.deadline)},starts_at=${quote(fixture.starts)},has_started=${fixture.started} where id='${fixture.cid}';commit;`)
