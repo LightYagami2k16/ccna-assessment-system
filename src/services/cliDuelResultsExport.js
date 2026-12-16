@@ -35,3 +35,17 @@ export async function collectDuelResults(load,filters,{pageSize=250,maxRows=1000
  }while(rows.length<total)
  return rows
 }
+
+export async function collectSelectedDuelResults(load,filters,selectedIds){
+ const ids=[...new Set(selectedIds)]
+ if(!ids.length)throw new Error('Select at least one player result to export.')
+ if(ids.length>10000)throw new Error('Export is limited to 10,000 player results.')
+ const found=new Map()
+ for(let offset=0;offset<ids.length;offset+=250){
+  const batch=ids.slice(offset,offset+250),page=await load({...filters,p_ids:batch})
+  if(!Array.isArray(page?.rows)||page.rows.length!==batch.length||page.rows.some(row=>!batch.includes(row.participantId)||found.has(row.participantId)))throw new Error('Selected results changed or are unavailable. Refresh results and select them again.')
+  for(const row of page.rows){if(found.has(row.participantId))throw new Error('Selected results changed or are unavailable.');found.set(row.participantId,row)}
+ }
+ if(found.size!==ids.length)throw new Error('Selected results changed or are unavailable.')
+ return ids.map(id=>found.get(id))
+}

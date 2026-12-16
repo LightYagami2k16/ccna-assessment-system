@@ -2,7 +2,7 @@ import { useLayoutEffect, useId, useRef } from 'react'
 import { X } from 'lucide-react'
 import AppIcon from './AppIcon'
 
-export default function LibraryItemDialog({ open, title, onClose, children, eyebrow = 'ASSESSMENT DETAILS' }) {
+export default function LibraryItemDialog({ open, title, onClose, children, eyebrow = 'ASSESSMENT DETAILS', footer, busy=false }) {
   const ref = useRef(null)
   const titleId = useId()
   useLayoutEffect(() => {
@@ -41,10 +41,10 @@ export default function LibraryItemDialog({ open, title, onClose, children, eyeb
     {open && <div className="confirmation-dialog__content">
       <header className="library-item-details__heading">
         <div><span className="eyebrow">{eyebrow}</span><h2 id={titleId}>{title}</h2></div>
-        <button className="confirmation-dialog__close" type="button" aria-label="Close details" onClick={onClose} autoFocus><AppIcon icon={X} /></button>
+        <button className="confirmation-dialog__close" type="button" aria-label="Close details" onClick={onClose} autoFocus disabled={busy}><AppIcon icon={X} /></button>
       </header>
       <div className="library-item-details__body">{children}</div>
-      <div className="confirmation-dialog__actions"><button className="secondary" type="button" onClick={onClose}>Done</button></div>
+      {footer===undefined?<div className="confirmation-dialog__actions"><button className="secondary" type="button" onClick={onClose}>Done</button></div>:footer}
     </div>}
   </dialog>
 }

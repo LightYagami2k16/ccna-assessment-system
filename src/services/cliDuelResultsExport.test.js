@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {duelResultFilters,duelResultsCsv,collectDuelResults} from './cliDuelResultsExport.js'
+import {duelResultFilters,duelResultsCsv,collectDuelResults,collectSelectedDuelResults} from './cliDuelResultsExport.js'
 
 test('date filters include the whole selected local day and reject reversed/invalid dates',()=>{
  const filters=duelResultFilters({title:'  Midterm  ',player:' Ana ',classId:'c1',status:'completed',from:'2026-12-10',until:'2026-12-10'})
@@ -26,4 +26,13 @@ test('export fetches every page with the same filters and fails rather than trun
  await assert.rejects(()=>collectDuelResults(async()=>({total:10001,rows:[]}),{}),/10,000|10000/)
  await assert.rejects(()=>collectDuelResults(async()=>({total:2,rows:[]}),{}),/changed|incomplete/i)
  await assert.rejects(()=>collectDuelResults(async()=>{throw Error('Access denied')},{}),/Access denied/)
+})
+
+test('selected export revalidates exact unique IDs under applied filters and rejects missing rows',async()=>{
+ const calls=[]
+ const result=await collectSelectedDuelResults(async args=>{calls.push(args);return {rows:args.p_ids.map(participantId=>({participantId}))}},{p_title:'Final'},['one','two','one'])
+ assert.equal(result.length,2);assert.deepEqual(calls[0],{p_title:'Final',p_ids:['one','two']})
+ await assert.rejects(()=>collectSelectedDuelResults(async()=>({rows:[]}),{},['gone']),/changed|unavailable/i)
+ await assert.rejects(()=>collectSelectedDuelResults(async()=>({rows:[{participantId:'wrong'}]}),{},['one']),/changed|unavailable/i)
+ await assert.rejects(()=>collectSelectedDuelResults(async()=>({rows:[]}),{},[]),/select/i)
 })

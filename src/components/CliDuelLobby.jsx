@@ -5,6 +5,7 @@ import { getDuel, readyDuel, startDuel, manageDuel, releaseDuelReview, enterDuel
 import { getAssessmentClientId } from '../services/assessmentClientSessionService'
 import CliDuelReview from './CliDuelReview'
 import CliDuelHostArena from './CliDuelHostArena'
+import CliDuelConfirmDialog from './CliDuelConfirmDialog'
 
 export default function CliDuelLobby({ id, onPlay, onRematch, onBack }) {
   const loader = useCallback(() => getDuel(id), [id])
@@ -14,6 +15,7 @@ export default function CliDuelLobby({ id, onPlay, onRematch, onBack }) {
   const [message, setMessage] = useState('')
   const [reason, setReason] = useState('')
   const [review, setReview] = useState(null)
+  const [confirmCancel,setConfirmCancel]=useState(false)
   const [showDetails,setShowDetails]=useState(false)
   const match = data?.competition
   useEffect(()=>setArenaVisible(Boolean(match?.canHost&&match?.hostControlled&&!showDetails)),[match?.canHost,match?.hostControlled,showDetails])
@@ -55,9 +57,11 @@ export default function CliDuelLobby({ id, onPlay, onRematch, onBack }) {
     {match.status === 'completed' && <p>{match.endReason==='knockout' ? `Victory by knockout: ${data.participants.find(p=>p.id===match.winnerParticipantId)?.displayName || 'Winner'}. Both attempts are locked.` : match.endReason==='time_expired' ? 'Time expired. Final ranking uses score first, finish time second. Exact ties share a rank.' : 'Both attempts finished. Final ranking uses score first, finish time second. Exact ties share a rank.'}</p>}
     {match.canHost && <div className="duel-controls">
       {match.status === 'completed' && <div className="duel-actions"><button className="secondary" disabled={busy} onClick={() => act(() => releaseDuelReview(id, !match.allowReview))}>{match.allowReview ? 'Withdraw student review' : 'Release student review'}</button><button className="secondary" onClick={() => onRematch(id)}>Create rematch</button></div>}
-      {['lobby','waiting','countdown','active','paused','completed'].includes(match.status) && <form onSubmit={e => { e.preventDefault(); void act(() => manageDuel(id, match.status === 'completed' ? 'void' : 'cancel', reason)) }}>
+      {match.status==='completed' && <form onSubmit={e => { e.preventDefault(); void act(() => manageDuel(id, match.status === 'completed' ? 'void' : 'cancel', reason)) }}>
         <label>Reason to {match.status === 'completed' ? 'void' : 'cancel'} match<input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label><button className="secondary" disabled={busy}>{match.status === 'completed' ? 'Void result' : 'Cancel match'}</button><small>The history is retained.</small></form>}
     </div>}
+    {match.canHost&&['lobby','waiting','countdown','active','paused'].includes(match.status)&&<button className="danger" disabled={busy} onClick={()=>setConfirmCancel(true)}>Cancel match</button>}
+    {confirmCancel&&<CliDuelConfirmDialog action="cancel" competitionId={id} title={match.title} onClose={()=>setConfirmCancel(false)} onComplete={()=>{setConfirmCancel(false);void refresh()}}/>}
     {review && <CliDuelReview key={review} participantId={review} matchId={id} onClose={() => setReview(null)} />}
   </section>
 }

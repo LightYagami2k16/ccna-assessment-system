@@ -1,11 +1,12 @@
 import {useEffect,useRef,useState} from 'react'
-import {getDuelResults,duelError} from '../services/cliDuelService'
-import {collectDuelResults,duelResultFilters,duelResultsCsv,resultDate,resultSeconds} from '../services/cliDuelResultsExport'
+import {getDuelResults,getDuelSelectedResults,duelError} from '../services/cliDuelService'
+import {collectDuelResults,collectSelectedDuelResults,duelResultFilters,duelResultsCsv,resultDate,resultSeconds} from '../services/cliDuelResultsExport'
 
 const EMPTY={title:'',classId:'',player:'',from:'',until:'',status:''},PAGE_SIZE=50
 export default function CliDuelResults({onBack}){
  const [draft,setDraft]=useState(EMPTY),[applied,setApplied]=useState(()=>duelResultFilters()),[offset,setOffset]=useState(0)
  const [data,setData]=useState(null),[classes,setClasses]=useState([]),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[retry,setRetry]=useState(0)
+ const [selected,setSelected]=useState(()=>new Set())
  const request=useRef(0),alive=useRef(true)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
  useEffect(()=>{
@@ -14,13 +15,16 @@ export default function CliDuelResults({onBack}){
   return()=>{cancelled=true}
  },[applied,offset,retry])
  function field(name,value){setDraft(current=>({...current,[name]:value}))}
- function apply(event){event.preventDefault();try{const filters=duelResultFilters(draft);setError('');setNotice('');setData(null);setLoading(true);setOffset(0);setApplied(filters)}catch(failure){setError(failure.message)}}
- function reset(){setDraft(EMPTY);setError('');setNotice('');setLoading(true);setData(null);setOffset(0);setApplied(duelResultFilters())}
+ function apply(event){event.preventDefault();try{const filters=duelResultFilters(draft);setError('');setNotice('');setData(null);setLoading(true);setOffset(0);setSelected(new Set());setApplied(filters)}catch(failure){setError(failure.message)}}
+ function reset(){setDraft(EMPTY);setError('');setNotice('');setLoading(true);setData(null);setOffset(0);setSelected(new Set());setApplied(duelResultFilters())}
  function page(next){setLoading(true);setError('');setData(null);setOffset(next)}
- async function download(){
+ const pageSelected=Boolean(data?.rows.length&&data.rows.every(row=>selected.has(row.participantId)))
+ function toggle(id){setSelected(current=>{const next=new Set(current);if(next.has(id))next.delete(id);else next.add(id);return next})}
+ function togglePage(){setSelected(current=>{const next=new Set(current);for(const row of data.rows){if(pageSelected)next.delete(row.participantId);else next.add(row.participantId)}return next})}
+ async function download(selectedOnly=false){
   setExporting(true);setError('');setNotice('')
   try{
-   const rows=await collectDuelResults(getDuelResults,applied)
+   const rows=selectedOnly?await collectSelectedDuelResults(getDuelSelectedResults,applied,[...selected]):await collectDuelResults(getDuelResults,applied)
    if(!alive.current)return
    if(!rows.length){setNotice('No matching player results to export.');return}
    const url=URL.createObjectURL(new Blob([duelResultsCsv(rows)],{type:'text/csv;charset=utf-8'})),link=document.createElement('a')
@@ -44,10 +48,10 @@ export default function CliDuelResults({onBack}){
   </form>
   {error&&<p role="alert">{error} <button className="secondary" onClick={()=>{setError('');setLoading(true);setRetry(n=>n+1)}} disabled={loading||exporting}>Retry results</button></p>}
   {notice&&<p role="status">{notice}</p>}
-  <div className="duel-result-toolbar"><p role="status">{loading?'Loading results…':data?`${data.total} matching player result${data.total===1?'':'s'}`:'Results unavailable.'}</p><button className="primary" onClick={()=>void download()} disabled={loading||exporting||!data?.total}>{exporting?'Exporting…':'Export CSV'}</button></div>
+  <div className="duel-result-toolbar"><p role="status">{loading?'Loading results…':data?`${data.total} matching player result${data.total===1?'':'s'}`:'Results unavailable.'}</p><div className="duel-actions"><span role="status">{selected.size} selected</span><button className="secondary" onClick={()=>setSelected(new Set())} disabled={!selected.size||exporting}>Clear selection</button><button className="primary" onClick={()=>void download(true)} disabled={loading||exporting||!selected.size||!data}>Export selected</button><button className="secondary" onClick={()=>void download(false)} disabled={loading||exporting||!data?.total}>{exporting?'Exporting…':'Export all filtered'}</button></div></div>
   {data&&!loading&&(data.rows.length?<>
-   <div className="duel-result-table" role="region" aria-label="Filtered CLI Duel results" tabIndex={0}><table><thead><tr>{['Match','Player / class','Opponent','Score','Rank','HP','Active time','Finished','Winner / outcome'].map(name=><th key={name} scope="col">{name}</th>)}</tr></thead><tbody>{data.rows.map(row=><tr key={row.participantId}>
-    <td><strong>{row.matchTitle}</strong><small>{row.status} · {resultDate(row.createdAt)}</small></td><td><strong>{row.playerName}</strong><small>{row.className||'No class recorded'}</small></td><td>{row.opponentName}</td><td>{row.scorePoints} / {row.maximumPoints}<small>{row.percentage}%</small></td><td>{row.placement??'—'}</td><td>{row.hp} / {row.maximumHp}</td><td>{row.elapsedMs==null?'—':`${resultSeconds(row.elapsedMs)} s`}</td><td>{resultDate(row.finishedAt)||'—'}</td><td>{row.winnerName||'—'}<small>{row.outcome}</small></td>
+   <div className="duel-result-table" role="region" aria-label="Filtered CLI Duel results" tabIndex={0}><table><thead><tr><th scope="col"><input type="checkbox" className="duel-result-check" aria-label="Select this page" checked={pageSelected} disabled={exporting} ref={element=>{if(element)element.indeterminate=!pageSelected&&data.rows.some(row=>selected.has(row.participantId))}} onChange={togglePage}/></th>{['Match','Player / class','Opponent','Score','Rank','HP','Active time','Finished','Winner / outcome'].map(name=><th key={name} scope="col">{name}</th>)}</tr></thead><tbody>{data.rows.map(row=><tr key={row.participantId}>
+    <td><input type="checkbox" className="duel-result-check" aria-label={`Select result for ${row.playerName} in ${row.matchTitle}`} checked={selected.has(row.participantId)} disabled={exporting} onChange={()=>toggle(row.participantId)}/></td><td><strong>{row.matchTitle}</strong><small>{row.status} · {resultDate(row.createdAt)}</small></td><td><strong>{row.playerName}</strong><small>{row.className||'No class recorded'}</small></td><td>{row.opponentName}</td><td>{row.scorePoints} / {row.maximumPoints}<small>{row.percentage}%</small></td><td>{row.placement??'—'}</td><td>{row.hp} / {row.maximumHp}</td><td>{row.elapsedMs==null?'—':`${resultSeconds(row.elapsedMs)} s`}</td><td>{resultDate(row.finishedAt)||'—'}</td><td>{row.winnerName||'—'}<small>{row.outcome}</small></td>
    </tr>)}</tbody></table></div>
    <nav className="duel-result-toolbar" aria-label="Result pages"><button className="secondary" disabled={offset===0||exporting} onClick={()=>page(Math.max(0,offset-PAGE_SIZE))}>Previous results</button><span>{offset+1}–{offset+data.rows.length} of {data.total}</span><button className="secondary" disabled={offset+data.rows.length>=data.total||exporting} onClick={()=>page(offset+PAGE_SIZE)}>Next results</button></nav>
   </>:<p>No player results match these filters.</p>)}

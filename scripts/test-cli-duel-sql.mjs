@@ -325,6 +325,7 @@ try{
   console.log('PASS085 gameplay: pause/resume, real simulator outcomes, per-command deltas, strict scoring, KO, exact duplicate replay and cache cleanup.')
  }
  if(process.env.DUEL_EXPORT_TEST){await db.exec(await file('087_cli_duel_results_export.sql'));await db.exec(await file('087_cli_duel_results_export.sql'));await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-results-export.sql',import.meta.url),'utf8')+'rollback;')}
+ if(process.env.DUEL_HISTORY_TEST){if(!process.env.DUEL_HISTORY_BASELINE){await db.exec(await file('088_cli_duel_history_controls.sql'));await db.exec(await file('088_cli_duel_history_controls.sql'))}await db.exec('begin;'+await readFile(new URL('../tests/sql/cli-duel-results-export.sql',import.meta.url),'utf8')+await readFile(new URL('../tests/sql/cli-duel-history-controls.sql',import.meta.url),'utf8')+'rollback;');console.log('PASS088 twice: confirmed cancellation, shared terminal-only history deletion and selected export.')}
  console.log('PASS atomic start, ordinary quiz/CLI session barriers and retained cancelled history.')
  console.log('PASS extended SQL: actual grading, undo/HP, dedup/stale rejection, browser lease, auto-completion, key/review isolation, release withdrawal, timeout exact ties, rematches, void and role/ban/ownership changes.')
 

@@ -11,6 +11,7 @@ import CliPracticalConfigurationFields from './CliPracticalConfigurationFields'
 import CliDuelLobby from './CliDuelLobby'
 import CliDuelResults from './CliDuelResults'
 import CliDuelPlayerSelect from './CliDuelPlayerSelect'
+import CliDuelConfirmDialog from './CliDuelConfirmDialog'
 import './CliDuel.css'
 
 function emptyConfiguration(){const lab=blankLab();return {...lab,criteria:lab.criteria.map(item=>({...item,duelDamage:100}))}}
@@ -18,6 +19,7 @@ function asConfiguration(lab){return {title:lab.title,description:lab.descriptio
 
 export default function CliCompetitions({onPlay}){
  const [showResults,setShowResults]=useState(false)
+ const [confirmation,setConfirmation]=useState(null),[historyNotice,setHistoryNotice]=useState('')
  const loader=useCallback(()=>getDuelWorkspace(),[])
  const [selected,setSelected]=useState(null),[creating,setCreating]=useState(false),[rematchId,setRematchId]=useState(null)
  const {data,error,loading,refresh}=useCliDuel(loader,undefined,10000,{enabled:!selected&&!showResults})
@@ -29,6 +31,8 @@ export default function CliCompetitions({onPlay}){
  const setLab=useCallback(updater=>setLabState(current=>{const next=typeof updater==='function'?updater(current):updater;return {...next,criteria:next.criteria.map(item=>({...item,duelDamage:item.duelDamage??10}))}}),[])
  const editor=useCliPracticalEditor(lab,setLab)
  const candidates=data?.candidates||[]
+ function openConfirmation(value){setHistoryNotice('');setConfirmation(value)}
+ function historyCompleted(result){setConfirmation(null);setHistoryNotice(result.cancelledMatches?'Match cancelled. Its history has been kept.':`Cleared ${result.deletedMatches} matches and ${result.deletedPlayers} player records.`);void refresh()}
  async function importSource(id,rematch=null){
   const generation=++sourceRequest.current;setSourceId(id||'');setRematchId(rematch);setMessage('')
   if(!id&&!rematch){setLabState(emptyConfiguration());setStartingHp(100);setSourceLoading(false);return}
@@ -60,6 +64,7 @@ export default function CliCompetitions({onPlay}){
  return <section className="panel cli-duel"><header className="duel-heading"><div><span className="eyebrow">CONFIGURATION CHALLENGE</span><h2>CLI Duels</h2><p>Reduce your opponent to zero HP to win. Timed-out matches use score, then finish time.</p></div>{data?.canHost&&<div className="duel-actions"><button className="secondary" onClick={()=>setShowResults(true)}>Results & export</button><button className="primary" onClick={begin}>Create duel</button></div>}</header>
  <p>Duels have their own history and do not affect academic grades or practical attempt limits.</p>
  {loading&&<p role="status">Loading duels…</p>}{error&&<p role="alert">{error}</p>}{message&&<p role="alert">{message}</p>}
+ {historyNotice&&<p role="status">{historyNotice}</p>}
  {creating&&data?.canHost&&<form className="duel-create cli-lab-editor" onSubmit={create}>
  <h3>{rematchId?'Create rematch from frozen configuration':'Create a 1 vs 1 duel'}</h3>
  {!rematchId&&<label>Load from CLI practical (optional)<select value={sourceId} onChange={event=>void importSource(event.target.value)}><option value="">Start a new configuration</option>{(data.compatibleLabs||[]).map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>}
@@ -70,15 +75,16 @@ export default function CliCompetitions({onPlay}){
  <label className="duel-review-setting"><input type="checkbox" checked={allowReview} onChange={event=>setAllowReview(event.target.checked)}/>Release own-attempt review automatically after the entire match ends</label>
  {validation&&<p className="form-message" role="status">{validation}</p>}
  <div className="duel-actions"><button className="primary" disabled={busy||sourceLoading||Boolean(validation)}>Create match</button><button type="button" className="secondary" onClick={()=>{sourceRequest.current++;setCreating(false)}}>Cancel</button></div></form>}
- <h3>Invitations & live matches</h3><MatchList matches={data?.matches?.filter(item=>['lobby','waiting','countdown','active','paused'].includes(item.competition.status))} onSelect={setSelected} onEnter={enterParticipant} busy={busy}/>
- <h3>Competition history</h3><MatchList matches={data?.matches?.filter(item=>!['lobby','waiting','countdown','active','paused'].includes(item.competition.status))} onSelect={setSelected} onEnter={enterParticipant} busy={busy}/></section>
+ <h3>Invitations & live matches</h3><MatchList matches={data?.matches?.filter(item=>['lobby','waiting','countdown','active','paused'].includes(item.competition.status))} onSelect={setSelected} onEnter={enterParticipant} onCancel={match=>openConfirmation({action:'cancel',competitionId:match.id,title:match.title})} busy={busy}/>
+ <div className="duel-history-heading"><h3>Competition history</h3>{data?.canHost&&<button className="danger" onClick={()=>openConfirmation({action:'clear'})}>Clear history</button>}</div><MatchList matches={data?.matches?.filter(item=>!['lobby','waiting','countdown','active','paused'].includes(item.competition.status))} onSelect={setSelected} onEnter={enterParticipant} onCancel={match=>openConfirmation({action:'cancel',competitionId:match.id,title:match.title})} busy={busy}/>
+ {confirmation&&<CliDuelConfirmDialog {...confirmation} onClose={()=>setConfirmation(null)} onComplete={historyCompleted}/>}</section>
 }
 
-function MatchList({ matches = [], onSelect, onEnter, busy }) {
+function MatchList({ matches = [], onSelect, onEnter, onCancel, busy }) {
 
   return !matches.length ? <p>No duels yet.</p> : <div className="duel-list">{matches.map(({ competition: match, participants }) => <article className="duel-match" key={match.id}>
 
-    <div><h4>{match.title}</h4><p>{participants.map(p => p.displayName).join(' vs ')} · {match.durationMinutes} minutes · {match.status}{match.endReason ? ` · ${match.endReason.replaceAll('_',' ')}` : match.rulesVersion===1 ? ' · Legacy rules' : ''}</p></div><div className="duel-match-actions">{match.hostControlled&&!match.canHost&&['waiting','countdown','active','paused'].includes(match.status)&&participants.some(p=>p.isOwn&&['invited','ready','in_progress','submitted'].includes(p.status))&&<button className="primary" disabled={busy} onClick={()=>onEnter(participants.find(p=>p.isOwn).id,participants.find(p=>p.isOwn).status==='submitted')}>{participants.find(p=>p.isOwn).status==='submitted'?'Watch arena':'Enter arena'}</button>}<button className="secondary" onClick={() => onSelect(match.id)}>{match.hostControlled&&match.canHost?'Enter host arena':'Show details'}</button></div>
+    <div><h4>{match.title}</h4><p>{participants.map(p => p.displayName).join(' vs ')} · {match.durationMinutes} minutes · {match.status}{match.endReason ? ` · ${match.endReason.replaceAll('_',' ')}` : match.rulesVersion===1 ? ' · Legacy rules' : ''}</p></div><div className="duel-match-actions">{match.hostControlled&&!match.canHost&&['waiting','countdown','active','paused'].includes(match.status)&&participants.some(p=>p.isOwn&&['invited','ready','in_progress','submitted'].includes(p.status))&&<button className="primary" disabled={busy} onClick={()=>onEnter(participants.find(p=>p.isOwn).id,participants.find(p=>p.isOwn).status==='submitted')}>{participants.find(p=>p.isOwn).status==='submitted'?'Watch arena':'Enter arena'}</button>}<button className="secondary" onClick={() => onSelect(match.id)}>{match.hostControlled&&match.canHost?'Enter host arena':'Show details'}</button>{match.canHost&&['lobby','waiting','countdown','active','paused'].includes(match.status)&&<button className="danger" disabled={busy} onClick={()=>onCancel(match)}>Cancel match</button>}</div>
 
   </article>)}</div>
 
